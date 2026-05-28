@@ -209,6 +209,25 @@ PARAM_GRIDS = {
 
 PLOTLY_COLORS = px.colors.qualitative.Vivid
 
+MODEL_TYPE_DEFINITIONS = {
+    "Regression": (
+        "Predicts a continuous numeric value such as price, demand, temperature, or sales.",
+        [
+            "Use when the target is a number on a scale.",
+            "Examples: house price, revenue, delivery time.",
+            "Common metrics: MAE, RMSE, R².",
+        ],
+    ),
+    "Classification": (
+        "Predicts a category or class label such as spam vs not spam or high vs low risk.",
+        [
+            "Use when the target belongs to discrete groups.",
+            "Examples: churn / no churn, fraud / legit.",
+            "Common metrics: Accuracy, Precision, Recall, F1 Score.",
+        ],
+    ),
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # GENERIC HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
@@ -570,17 +589,70 @@ def show_feature_selection(df: pd.DataFrame):
         st.error("❌ Please select at least one feature column.")
         return None, None, None
 
-    problem_type = (
+    detected_problem_type = (
         "Classification"
         if (df[target].dtype == object or df[target].nunique() <= 20)
         else "Regression"
     )
     st.markdown(
-        f'<div class="info-box">🤖 Detected problem type: <b>{problem_type}</b> '
+        f'<div class="info-box">🤖 Detected problem type: <b>{detected_problem_type}</b> '
         f'(target has {df[target].nunique()} unique values)</div>',
         unsafe_allow_html=True,
     )
-    return target, features, problem_type
+    return target, features, detected_problem_type
+
+
+def show_model_type_dashboard() -> str | None:
+    st.markdown('<div class="section-header">🧭 Model Type Dashboard</div>',
+                unsafe_allow_html=True)
+
+    current_target = st.session_state.get("target")
+    detected_type = st.session_state.get("detected_problem_type")
+    if current_target is None:
+        st.info("Select a target variable first in the Features tab, then choose the model type here.")
+
+    if detected_type is not None:
+        st.markdown(
+            f'<div class="info-box">Suggested by target preview: <b>{detected_type}</b></div>',
+            unsafe_allow_html=True,
+        )
+
+    model_type = st.radio(
+        "Choose the type of model you want to create",
+        ["Regression", "Classification"],
+        horizontal=True,
+        index=0 if st.session_state.get("problem_type") != "Classification" else 1,
+        key="model_type_choice",
+    )
+
+    cols = st.columns(2)
+    for col, model_name in zip(cols, ["Regression", "Classification"]):
+        summary, bullets = MODEL_TYPE_DEFINITIONS[model_name]
+        active = model_type == model_name
+        card_style = (
+            "background: linear-gradient(135deg, #667eea15 0%, #764ba215 100%); "
+            "border: 2px solid #667eea;"
+            if active else
+            "background: #f8fafc; border: 1px solid #e2e8f0;"
+        )
+        with col:
+            st.markdown(
+                f'<div class="metric-card" style="text-align:left; {card_style} min-height: 210px;">'
+                f'<div class="value" style="font-size:1.15rem; margin-bottom:0.4rem;">{model_name}</div>'
+                f'<div class="label" style="font-size:0.95rem; line-height:1.5; color:#334155;">{summary}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown("\n".join([f"- {item}" for item in bullets]))
+
+    if detected_type is not None and model_type != detected_type:
+        st.warning(
+            f"The selected model type ({model_type}) does not match the target hint ({detected_type}). "
+            "You can still continue if you intentionally want to override the suggestion."
+        )
+
+    st.session_state["problem_type"] = model_type
+    return model_type
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -692,8 +764,10 @@ def apply_preprocessing(df: pd.DataFrame, features: list, target: str,
 def split_data(X, y, test_size: float, random_state: int,
                shuffle: bool, problem_type: str):
     stratify = None
-    if shuffle and problem_type == "Classification" and y.nunique() <= 20:
-        stratify = y
+    if shuffle and problem_type == "Classification":
+        value_counts = y.value_counts(dropna=False)
+        if len(value_counts) > 1 and value_counts.min() >= 2:
+            stratify = y
     try:
         return train_test_split(
             X, y, test_size=test_size, random_state=random_state,
@@ -1389,6 +1463,7 @@ def main():
         sidebar_cfg["scaling"],
         sidebar_cfg["use_pca"],
         sidebar_cfg["n_components"],
+        st.session_state.get("problem_type"),
     )
     if "prev_pipeline_sig" not in st.session_state:
         st.session_state["prev_pipeline_sig"] = pipeline_sig
@@ -1406,6 +1481,7 @@ def main():
         "🔍 EDA",
         "🔗 Correlation",
         "🎯 Features",
+        "🧭 Model Type",
         "🤖 Modelling",
         "📈 Evaluation",
         "📊 Dashboard",
@@ -1416,6 +1492,7 @@ def main():
         "df":            None,
         "target":        None,
         "features":      None,
+        "detected_problem_type": None,
         "problem_type":  None,
         "X_train":       None,
         "X_test":        None,
@@ -1467,12 +1544,21 @@ def main():
         if target:
             st.session_state["target"]       = target
             st.session_state["features"]     = features
-            st.session_state["problem_type"] = problem_type
+            st.session_state["detected_problem_type"] = problem_type
             st.markdown("#### Selected Feature Summary")
             st.dataframe(df[features + [target]].head(8), use_container_width=True)
 
-    # ── TAB 5: Single Model Training ──────────────────────────────────────────
+    # ── TAB 5: Model Type Dashboard ──────────────────────────────────────────
     with tabs[4]:
+        target = st.session_state["target"]
+        features = st.session_state["features"]
+        if not target or not features:
+            st.info("📂 Please complete the Features tab first, then choose Regression or Classification here.")
+        else:
+            show_model_type_dashboard()
+
+    # ── TAB 6: Single Model Training ──────────────────────────────────────────
+    with tabs[5]:
         st.markdown('<div class="section-header">🤖 Single Model Training</div>',
                     unsafe_allow_html=True)
 
@@ -1482,6 +1568,8 @@ def main():
 
         if not target or not features:
             st.info("📂 Please select target and features in the Features tab first.")
+        elif not problem_type:
+            st.info("🧭 Please choose Regression or Classification in the Model Type tab first.")
         else:
             registry   = (CLASSIFICATION_MODELS if problem_type == "Classification"
                           else REGRESSION_MODELS)
@@ -1567,8 +1655,8 @@ def main():
                     st.error(f"❌ Pipeline error: {exc}")
                     st.exception(exc)
 
-    # ── TAB 6: Single Model Evaluation ────────────────────────────────────────
-    with tabs[5]:
+    # ── TAB 7: Single Model Evaluation ────────────────────────────────────────
+    with tabs[6]:
         st.markdown('<div class="section-header">📈 Single Model Evaluation</div>',
                     unsafe_allow_html=True)
 
@@ -1623,8 +1711,8 @@ def main():
             if fi_fig:
                 st.plotly_chart(fi_fig, use_container_width=True)
 
-    # ── TAB 7: DASHBOARD (19, 20, 21) ─────────────────────────────────────────
-    with tabs[6]:
+    # ── TAB 8: DASHBOARD (19, 20, 21) ─────────────────────────────────────────
+    with tabs[7]:
         st.markdown('<div class="section-header">📊 Model Dashboard</div>',
                     unsafe_allow_html=True)
 
@@ -1644,6 +1732,8 @@ def main():
                 "🤖 Complete the **Modelling** tab first to preprocess & split the data, "
                 "then return here to train and compare all models."
             )
+        elif not problem_type:
+            st.info("🧭 Choose Regression or Classification in the Model Type tab first.")
         else:
             st.markdown(
                 '<div class="info-box">'
